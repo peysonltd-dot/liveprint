@@ -156,6 +156,17 @@ gallery.onpointermove=e=>{
  gallery.scrollTop=galleryDrag.top-dy;
 };
 gallery.onpointerup=gallery.onpointercancel=e=>{if(galleryDrag?.id===e.pointerId)galleryDrag=null};
+gallery.addEventListener('wheel',e=>{
+ if(e.ctrlKey || !e.deltaY)return;
+ const unit=e.deltaMode===1?16:e.deltaMode===2?gallery.clientHeight:1;
+ const top=gallery.scrollTop, target=top+e.deltaY*unit;
+ if(e.cancelable) {
+   e.preventDefault();
+   gallery.scrollTop=target;
+ } else {
+   requestAnimationFrame(()=>{if(gallery.scrollTop===top)gallery.scrollTop=target});
+ }
+},{passive:false});
 gallery.addEventListener('click',e=>{
  if(skipTileClick && e.detail!==0){e.preventDefault();e.stopPropagation()}
 },true);
