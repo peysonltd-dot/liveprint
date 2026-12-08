@@ -1,0 +1,373 @@
+import {polygon,validItem,clampPosition,orientations,validateDesign} from './geometry.js';
+const $=id=>document.getElementById(id);
+const standby=$('standby'), board=$('board'), next=$('next'), back=$('back');
+const angleButtons=document.querySelectorAll('#angle-presets button');
+const stage=$('stage');
+const ns='http://www.w3.org/2000/svg';
+const numberText=n=>String(n).padStart(3,'0');
+const orderOrigin=document.querySelector('meta[name="order-origin"]')?.content || location.origin;
+function wakeOrderService() {
+ if(orderOrigin!==location.origin) fetch(new URL('/healthz',orderOrigin),{credentials:'omit'}).catch(()=>{});
+}
+const startLabel=standby.querySelector('span').innerHTML;
+const sessionKey='nike-ho26-bandana';
+let catalog,assets,design,page=0,selected=-1,key,pending=false,busy=false,orderNumber=0,worker,noticeTimer;
+const fits=new Map(), pointers=new Map();
+let gesture, placementTimer;
+async function init() {
+ try {
+  const res=await fetch('catalog.json');if(!res.ok) throw Error();
+  catalog=await res.json();assets=new Map(catalog.assets.map(a=>[a.id,a]));
+  reset();
+  try {
+    const d=JSON.parse(sessionStorage.getItem(sessionKey));
+    if(d?.design?.revision===catalog.revision && [1,2,3,4].includes(d.page) && (d.design.A.length+d.design.B.length===0 || validateDesign(d.design,catalog,assets))) {
+      ({page,design,key,pending,orderNumber}=d);
+    }
+  } catch{}
+  standby.querySelector('span').innerHTML=startLabel;
+  render();
+ } catch {
+  catalog=null;standby.querySelector('span').textContent='載入失敗，點此重試';
+ }
+}
+function reset() {
+ design={revision:catalog.revision,A:[],B:[]};key=crypto.randomUUID();page=0;pending=false;busy=false;selected=-1;orderNumber=0;
+}
+function save() {
+ try {sessionStorage.setItem(sessionKey,JSON.stringify({page,design,key,pending,orderNumber}))} catch{}
+}
+function home(){reset();delete $('tiles').dataset.side;save();render()}
+function announce(msg='') {
+ clearTimeout(noticeTimer);$('notice').textContent=msg;
+ if(msg) noticeTimer=setTimeout(()=>{$('notice').textContent=''},5500);
+}
+function side(){return page===2?'B':'A'}
+function itemList(){return design[side()]}
+function zone(){return catalog.zones[side()]}
+function others(index){return itemList().flatMap((it,i)=>i===index?[]:[polygon(assets.get(it.id),it)])}
+function element(tag,attrs) {
+ const node=document.createElementNS(ns,tag);
+ for(const [k,v] of Object.entries(attrs)) node.setAttribute(k,v);
+ return node;
+}
+function transform(it) {
+ return 'translate('+it.x+' '+it.y+') rotate('+it.angle+') scale('+it.scale+')';
+}
+function itemNode(it,index,editor) {
+ const a=assets.get(it.id);
+ const g=element('g',{transform:transform(it)});
+ g.append(element('image',{href:'art/'+it.id+'.svg',x:-a.w/2,y:-a.h/2,width:a.w,height:a.h,'pointer-events':'none'}));
+ if(editor) {
+   const hit=element('polygon',{points:a.hull.map(v=>v.join(',')).join(' '),fill:'transparent','data-index':index});
+   g.append(hit);
+ }
+ return g;
+}
+function angleMenu(open) {
+ $('angle-presets').hidden=!open;
+ $('angles-toggle').setAttribute('aria-expanded',String(open));
+}
+function layoutSelection() {
+ if($('selection').hidden || page<1 || page>2) return;
+ const it=itemList()[selected];
+ if(!it)return;
+ const asset=assets.get(it.id), rect=board.getBoundingClientRect(), stageRect=stage.getBoundingClientRect();
+ const unit=rect.width/zone().w;
+ const x=rect.left-stageRect.left-stage.clientLeft+it.x*unit;
+ const y=rect.top-stageRect.top-stage.clientTop+it.y*unit;
+ const w=Math.max(30,asset.w*it.scale*unit+6), h=Math.max(30,asset.h*it.scale*unit+6);
+ const rad=it.angle*Math.PI/180, c=Math.cos(rad), s=Math.sin(rad);
+ Object.assign($('outline').style,{left:x+'px',top:y+'px',width:w+'px',height:h+'px',
+   transform:'translate(-50%,-50%) rotate('+it.angle+'deg)'});
+ for(const [id,dir] of [['rotate-handle',-1],['scale-handle',1]]) {
+   const handle=$(id), dx=dir*(w/2+10), dy=dir*(h/2+10);
+   const r=handle.offsetWidth/2;
+   handle.style.left=Math.max(r,Math.min(stage.clientWidth-r,x+dx*c-dy*s))+'px';
+   handle.style.top=Math.max(r,Math.min(stage.clientHeight-r,y+dx*s+dy*c))+'px';
+ }
+}
+function refreshSelection() {
+ const it=itemList()[selected];
+ $('item-actions').hidden=!it;
+ $('selection').hidden=!it || busy;
+ $('angles-toggle').disabled=$('remove').disabled=busy;
+ if(!it || busy)angleMenu(false);
+ const currentAngle=it ? (it.angle % 360 + 360) % 360 : null;
+ for(const button of angleButtons) {
+   button.disabled=!it || busy;
+   button.setAttribute('aria-pressed',String(currentAngle===Number(button.dataset.angle)));
+ }
+ layoutSelection();
+}
+function redraw() {
+ board.replaceChildren(...itemList().map((it,i)=>itemNode(it,i,true)));
+ $('empty').hidden=Boolean(itemList().length);
+ refreshSelection();
+}
+const sizeObserver=new ResizeObserver(layoutSelection);
+sizeObserver.observe(stage);
+sizeObserver.observe(board);
+function showPreview() {
+ const nodes=[element('image',{href:'art/frame.svg',width:500,height:500})];
+ for(const id of ['A','B']) {
+   const z=catalog.zones[id], g=element('g',{transform:'translate('+z.x+' '+z.y+')'});
+   g.append(...design[id].map((it,i)=>itemNode(it,i,false)));nodes.push(g);
+ }
+ $('completeDesign').replaceChildren(...nodes);
+}
+function choices(asset) {
+ const k=side()+asset.id;
+ if(!fits.has(k)) fits.set(k,orientations(asset,zone(),catalog.minimumScale));
+ return fits.get(k);
+}
+function palette() {
+ const tiles=$('tiles');
+ if(tiles.dataset.side!==side()) {
+   tiles.replaceChildren();
+   for(const asset of catalog.assets) {
+     if(!choices(asset).length)continue;
+     const b=document.createElement('button'),img=document.createElement('img');
+     b.className='tile';b.setAttribute('aria-label','加入 '+asset.name);b.title=asset.name;
+     img.src='art/'+asset.id+'.svg';img.alt=asset.name;img.draggable=false;
+     b.append(img);b.onclick=()=>add(asset);tiles.append(b);
+   }
+   tiles.dataset.side=side();tiles.scrollLeft=0;
+ }
+ for(const button of tiles.children)button.disabled=busy;
+}
+const strip=$('tiles');
+let stripDrag,skipTileClick=false;
+strip.onpointerdown=e=>{
+ if(!e.isPrimary || e.button!==0)return;
+ skipTileClick=false;
+ stripDrag={id:e.pointerId,x:e.clientX,y:e.clientY,left:strip.scrollLeft};
+};
+strip.onpointermove=e=>{
+ if(stripDrag?.id!==e.pointerId)return;
+ const dx=e.clientX-stripDrag.x,dy=e.clientY-stripDrag.y;
+ if(!skipTileClick) {
+   if(Math.abs(dx)<6 || Math.abs(dx)<=Math.abs(dy))return;
+   skipTileClick=true;
+   strip.setPointerCapture(e.pointerId);
+ }
+ e.preventDefault();
+ strip.scrollLeft=stripDrag.left-dx;
+};
+strip.onpointerup=strip.onpointercancel=e=>{if(stripDrag?.id===e.pointerId)stripDrag=null};
+strip.addEventListener('click',e=>{
+ if(skipTileClick && e.detail!==0){e.preventDefault();e.stopPropagation()}
+},true);
+// Some touchscreens suppress the compatibility click immediately after a drag.
+// Activate a stationary touch on release and cancel its synthetic mouse click.
+let buttonTap;
+const studio=$('studio');
+studio.addEventListener('touchstart',e=>{
+ const button=e.target.closest('.tile,#item-actions button,footer button');
+ buttonTap=e.touches.length===1 && button && !button.disabled ? {button,start:e.touches[0]} : null;
+},{passive:true});
+studio.addEventListener('touchmove',e=>{
+ if(!buttonTap)return;
+ const touch=e.touches[0],start=buttonTap.start;
+ if(Math.hypot(touch.clientX-start.clientX,touch.clientY-start.clientY)>8)buttonTap=null;
+},{passive:true});
+studio.addEventListener('touchcancel',()=>{buttonTap=null},{passive:true});
+studio.addEventListener('touchend',e=>{
+ const tap=buttonTap;
+ buttonTap=null;
+ if(!tap || !e.cancelable || e.touches.length || tap.button.disabled)return;
+ const touch=e.changedTouches[0];
+ if(!tap.button.contains(document.elementFromPoint(touch.clientX,touch.clientY)))return;
+ e.preventDefault();
+ tap.button.click();
+},{passive:false});
+function render() {
+ announce();standby.hidden=page!==0;$('studio').hidden=page===0;if(page===0)return;
+ const editing=page<=2;document.body.dataset.page=page;
+ $('step').textContent=String(page).padStart(2,'0')+' / 04';
+ $('heading').textContent=['','左側設計區','右側設計區','預覽完整方巾','設計已送出'][page];
+ document.querySelectorAll('.progress i').forEach((n,i)=>n.classList.toggle('on',i<page));
+ $('map').hidden=!editing;$('map').className=side();$('editor').hidden=!editing;
+ if(!editing){$('item-actions').hidden=true;$('selection').hidden=true;angleMenu(false)}
+ $('preview').hidden=page!==3;$('receipt').hidden=page!==4;
+ back.hidden=page===4;back.disabled=busy||pending;back.textContent=page===1?'回首頁':'上一步';
+ next.disabled=busy;next.textContent=page===4?'下一位開始':page===3?(busy?'送出中…':pending?'重試送單':'確認送出'):page===2?'預覽方巾':'下一步';
+ if(editing) {
+  const z=zone();board.setAttribute('viewBox','0 0 '+z.w+' '+z.h);
+  board.style.setProperty('--ratio',z.w/z.h);board.style.setProperty('--guide',page===1?'var(--yellow)':'var(--orange)');
+  palette();redraw();
+ } else if(page===3) {showPreview();if(pending && !busy) announce('請重試送單以取得原號碼。')}
+ else $('number').textContent=numberText(orderNumber);
+}
+function add(asset){
+ if(busy || pointers.size)return;
+ busy=true;next.disabled=back.disabled=true;palette();redraw();
+ worker=new Worker('placement-worker.js',{type:'module'});
+ const finish=()=>{
+   clearTimeout(placementTimer);worker.terminate();worker=null;busy=false;next.disabled=back.disabled=false;back.textContent=page===1?'回首頁':'上一步';palette();redraw();
+ };
+ placementTimer=setTimeout(()=>{
+   announce('正在尋找空白位置…');back.disabled=false;back.textContent='取消加入';
+ },450);
+ worker.onmessage=({data})=>{
+   if(data) {itemList().push(data);selected=itemList().length-1;save();announce()}
+   else announce('目前空間不足，可移動或刪除其他素材。');
+   finish();
+ };
+ worker.onerror=()=>{finish();announce('素材載入失敗，請再點一次。')};
+ worker.postMessage({asset,zone:zone(),scale:catalog.minimumScale,occupied:others(-1),angles:choices(asset)});
+}
+const wrapAngle=degrees=>((degrees+180)%360+360)%360-180;
+function change(proposed,continuous=false){
+ if(selected<0 || busy)return false;
+ const current=itemList()[selected],asset=assets.get(current.id),z=zone();
+ const neighbors=gesture?.neighbors ?? others(selected);
+ function legal(item) {
+   const clamped=clampPosition(item,z,asset);
+   return clamped && validItem(clamped,z,assets,catalog.minimumScale,neighbors) ? clamped : null;
+ }
+ let candidate=legal(proposed);
+ if(!candidate && continuous) {
+   // A fast finger can overshoot a boundary in a single event.
+   let lo=0,hi=1;
+   const turn=wrapAngle(proposed.angle-current.angle);
+   for(let i=0;i<10;i++) {
+     const t=(lo+hi)/2;
+     const trial=legal({...current,x:current.x+(proposed.x-current.x)*t,y:current.y+(proposed.y-current.y)*t,
+       scale:current.scale+(proposed.scale-current.scale)*t,angle:wrapAngle(current.angle+turn*t)});
+     if(trial){candidate=trial;lo=t}else hi=t;
+   }
+ }
+ if(!candidate)return false;
+ itemList()[selected]=candidate;
+ board.children[selected].setAttribute('transform',transform(candidate));
+ refreshSelection();
+ return true;
+}
+function movePage(n){pointers.clear();gesture=null;angleMenu(false);selected=-1;page=n;save();render()}
+standby.onclick=()=>{if(!catalog){init();return}
+ wakeOrderService();
+ if(!document.fullscreenElement && document.documentElement.requestFullscreen) document.documentElement.requestFullscreen().catch(()=>{});
+ movePage(1);
+};
+$('angles-toggle').onclick=()=>{if(!pointers.size)angleMenu($('angle-presets').hidden)};
+document.addEventListener('pointerdown',e=>{if(!e.target.closest('#item-actions'))angleMenu(false)});
+document.addEventListener('keydown',e=>{if(e.key==='Escape' && !$('angle-presets').hidden){angleMenu(false);$('angles-toggle').focus()}});
+$('remove').onclick=()=>{if(selected>=0 && !busy && !pointers.size){itemList().splice(selected,1);selected=-1;save();redraw()}};
+for(const button of angleButtons) {
+ button.onclick=()=>{
+   const item=itemList()[selected];
+   if(!item || busy || pointers.size) return;
+   const degrees=Number(button.dataset.angle);
+   const angle=degrees>180 ? degrees-360 : degrees;
+   angleMenu(false);
+   if(change({...item,angle})) {
+     save();
+     announce();
+   } else {
+     announce('這個角度放不下，請移動或縮小素材再試。');
+   }
+ };
+}
+function point(e) {
+ const r=board.getBoundingClientRect();
+ return {x:(e.clientX-r.left)*zone().w/r.width,y:(e.clientY-r.top)*zone().h/r.height};
+}
+function nearbyItem(pt) {
+ let closest=-1, distance=10*zone().w/board.getBoundingClientRect().width;
+ itemList().forEach((it,index)=>{
+   const poly=polygon(assets.get(it.id),it);
+   const inside=poly.every(([x,y],j)=>{
+     const [nx,ny]=poly[(j+1)%poly.length];
+     return (nx-x)*(pt.y-y)-(ny-y)*(pt.x-x)>=-0.00001;
+   });
+   if(inside){closest=index;distance=0;return}
+   for(let j=0;j<poly.length;j++) {
+     const [ax,ay]=poly[j],[bx,by]=poly[(j+1)%poly.length];
+     const dx=bx-ax,dy=by-ay,len=dx*dx+dy*dy;
+     const t=len ? Math.max(0,Math.min(1,((pt.x-ax)*dx+(pt.y-ay)*dy)/len)) : 0;
+     const d=Math.hypot(pt.x-ax-t*dx,pt.y-ay-t*dy);
+     if(d<distance){closest=index;distance=d}
+   }
+ });
+ return closest;
+}
+function measure(){
+ const [a,b]=[...pointers.values()];
+ return b?{x:(a.x+b.x)/2,y:(a.y+b.y)/2,length:Math.hypot(b.x-a.x,b.y-a.y),angle:Math.atan2(b.y-a.y,b.x-a.x)}:{...a,length:0,angle:0};
+}
+function begin(mode){
+ gesture={mode,base:{...itemList()[selected]},start:measure(),neighbors:others(selected)};
+}
+stage.onpointerdown=e=>{
+ if(busy || pointers.size>=2 || e.button!==0)return;
+ const pt=point(e),handle=e.target.closest('[data-handle]');
+ if(!pointers.size && !handle) {
+   const hit=e.target.closest('[data-index]');
+   selected=hit ? Number(hit.dataset.index) : e.pointerType==='touch' && board.contains(e.target) ? nearbyItem(pt) : -1;
+   refreshSelection();
+ }
+ e.preventDefault();
+ stage.setPointerCapture(e.pointerId);
+ pointers.set(e.pointerId,pt);
+ if(selected<0 && pointers.size===2) {
+   selected=nearbyItem(measure());
+   refreshSelection();
+ }
+ if(selected>=0)begin(pointers.size===2?'pinch':handle?.dataset.handle ?? 'move');
+};
+stage.onpointermove=e=>{
+ if(!pointers.has(e.pointerId) || !gesture)return;
+ pointers.set(e.pointerId,point(e));
+ const now=measure(),{mode,base,start}=gesture;
+ if(mode==='scale' || mode==='rotate') {
+   const sx=start.x-base.x,sy=start.y-base.y,dx=now.x-base.x,dy=now.y-base.y;
+   if(mode==='scale'){
+     const ratio=Math.hypot(dx,dy)/Math.max(.001,Math.hypot(sx,sy));
+     change({...base,scale:Math.max(catalog.minimumScale,base.scale*ratio)},true);
+   } else {
+     const delta=Math.atan2(dy,dx)-Math.atan2(sy,sx);
+     change({...base,angle:wrapAngle(base.angle+delta*180/Math.PI)},true);
+   }
+   return;
+ }
+ const ratio=start.length>0?now.length/start.length:1,a=now.angle-start.angle;
+ const scale=Math.max(catalog.minimumScale,base.scale*ratio),s=scale/base.scale,dx=base.x-start.x,dy=base.y-start.y;
+ change({...base,x:now.x+s*(Math.cos(a)*dx-Math.sin(a)*dy),y:now.y+s*(Math.sin(a)*dx+Math.cos(a)*dy),
+   scale,angle:wrapAngle(base.angle+a*180/Math.PI)},true);
+};
+function end(e){
+ if(!pointers.delete(e.pointerId))return;
+ save();
+ if(pointers.size && selected>=0)begin('move');else gesture=null;
+}
+stage.onpointerup=end;stage.onpointercancel=end;stage.onlostpointercapture=end;
+for(const handle of document.querySelectorAll('[data-handle]')) {
+ handle.onkeydown=e=>{
+   const step={ArrowUp:1,ArrowRight:1,ArrowDown:-1,ArrowLeft:-1}[e.key];
+   if(!step || busy || pointers.size || selected<0)return;
+   e.preventDefault();
+   const it=itemList()[selected];
+   const update=handle.dataset.handle==='scale' ? {scale:Math.max(catalog.minimumScale,it.scale*1.05**step)} : {angle:wrapAngle(it.angle+step)};
+   if(change({...it,...update},true))save();
+ };
+}
+back.onclick=()=>{
+ if(worker && busy){clearTimeout(placementTimer);worker.terminate();worker=null;busy=false;render();return}
+ if(busy||pending)return;if(page>1)movePage(page-1);else if(design.A.length+design.B.length)$('exit').showModal();else home()};
+$('stay').onclick=()=>$('exit').close();$('leave').onclick=()=>{$('exit').close();home()};
+next.onclick=async()=>{
+ if(busy)return;
+ if(page===4){home();return}
+ if(page<3){if(page===2 && !design.A.length && !design.B.length){announce('請先加入一款素材。');return}movePage(page+1);return}
+ pending=true;busy=true;save();render();
+ try {
+   const res=await fetch(new URL('/api/orders',orderOrigin),{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({key,design}),signal:AbortSignal.timeout(35000)});
+   if(!res.ok){if(res.status===422)pending=false;throw Error((await res.json()).error)}
+   const result=await res.json();if(!Number.isInteger(result.number))throw Error();
+   orderNumber=result.number;pending=false;busy=false;movePage(4);
+ } catch {
+   busy=false;save();render();announce(pending?'連線未確認，請重試送單，系統會保留同一號碼。':'請返回檢查素材後再送出。');
+ }
+};
+init();
