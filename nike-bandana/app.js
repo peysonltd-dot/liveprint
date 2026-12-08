@@ -132,30 +132,31 @@ function palette() {
      img.src='art/'+asset.id+'.svg';img.alt=asset.name;img.draggable=false;
      b.append(img);b.onclick=()=>add(asset);tiles.append(b);
    }
-   tiles.dataset.side=side();tiles.scrollLeft=0;
+   tiles.dataset.side=side();tiles.scrollTop=0;
  }
  for(const button of tiles.children)button.disabled=busy;
 }
-const strip=$('tiles');
-let stripDrag,skipTileClick=false;
-strip.onpointerdown=e=>{
+const gallery=$('tiles');
+let galleryDrag,skipTileClick=false;
+gallery.onpointerdown=e=>{
  if(!e.isPrimary || e.button!==0)return;
  skipTileClick=false;
- stripDrag={id:e.pointerId,x:e.clientX,y:e.clientY,left:strip.scrollLeft};
+ if(e.clientX>=gallery.getBoundingClientRect().left+gallery.clientWidth)return;
+ galleryDrag={id:e.pointerId,x:e.clientX,y:e.clientY,top:gallery.scrollTop};
 };
-strip.onpointermove=e=>{
- if(stripDrag?.id!==e.pointerId)return;
- const dx=e.clientX-stripDrag.x,dy=e.clientY-stripDrag.y;
+gallery.onpointermove=e=>{
+ if(galleryDrag?.id!==e.pointerId || !(e.buttons&1))return;
+ const dy=e.clientY-galleryDrag.y;
  if(!skipTileClick) {
-   if(Math.abs(dx)<6 || Math.abs(dx)<=Math.abs(dy))return;
+   if(Math.hypot(e.clientX-galleryDrag.x,dy)<8)return;
    skipTileClick=true;
-   strip.setPointerCapture(e.pointerId);
+   gallery.setPointerCapture(e.pointerId);
  }
  e.preventDefault();
- strip.scrollLeft=stripDrag.left-dx;
+ gallery.scrollTop=galleryDrag.top-dy;
 };
-strip.onpointerup=strip.onpointercancel=e=>{if(stripDrag?.id===e.pointerId)stripDrag=null};
-strip.addEventListener('click',e=>{
+gallery.onpointerup=gallery.onpointercancel=e=>{if(galleryDrag?.id===e.pointerId)galleryDrag=null};
+gallery.addEventListener('click',e=>{
  if(skipTileClick && e.detail!==0){e.preventDefault();e.stopPropagation()}
 },true);
 // Some touchscreens suppress the compatibility click immediately after a drag.
