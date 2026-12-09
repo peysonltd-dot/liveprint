@@ -25,7 +25,7 @@ async function readCatalog(url) {
 async function init() {
  if(!['01','02'].includes(station)){standby.querySelector('span').textContent='機台網址無效，請洽工作人員';return}
  try {
-  latestCatalog=await readCatalog('catalog.json?v=ho26-art-v2');
+  latestCatalog=await readCatalog('catalog.json?v=ho26-art-v2-fullsize');
   useCatalog(latestCatalog);
   reset();
   let draft;
@@ -33,12 +33,14 @@ async function init() {
   if(draft && [1,2,3,4].includes(draft.page)) {
     if(draft.design?.revision==='ho26-20pct-v1' && draft.design.revision!==latestCatalog.revision)useCatalog(await readCatalog('catalog-v1.json'));
     if(draft.design?.revision===catalog.revision && Array.isArray(draft.design.A) && Array.isArray(draft.design.B) &&
-       (draft.design.A.length+draft.design.B.length===0 || validateDesign(draft.design,catalog,assets))){
+       (draft.design.A.length+draft.design.B.length===0 || validateDesign(draft.design,catalog,assets) ||
+        (catalog.minimumScale===1 && validateDesign(draft.design,{...catalog,minimumScale:0.2},assets)))){
       ({page,design,key,pending,orderNumber,ticketStatus='not_requested'}=draft);
     }else{useCatalog(latestCatalog);reset()}
   }
   standby.querySelector('span').innerHTML=startLabel;
   render();
+  if(page>0 && page<4 && !pending)focusUndersized();
  } catch {
   catalog=null;standby.querySelector('span').textContent='載入失敗，點此重試';
  }
@@ -272,6 +274,17 @@ function change(proposed,continuous=false){
  return true;
 }
 function movePage(n){pointers.clear();gesture=null;selected=-1;page=n;save();render()}
+// A saved draft can predate the event's full-size artwork setting.
+function focusUndersized() {
+ for(const id of (page===1?['A']:['A','B'])) {
+   const index=design[id].findIndex(item=>item.scale<catalog.minimumScale);
+   if(index<0)continue;
+   movePage(id==='A'?1:2);selected=index;refreshSelection();
+   announce('請放大或移除已選取的「'+assets.get(design[id][index].id).name+'」。');
+   return true;
+ }
+ return false;
+}
 standby.onclick=()=>{if(!catalog){init();return}
  wakeOrderService();
  if(!document.fullscreenElement && document.documentElement.requestFullscreen) document.documentElement.requestFullscreen().catch(()=>{});
@@ -377,6 +390,7 @@ $('stay').onclick=()=>$('exit').close();$('leave').onclick=()=>{$('exit').close(
 next.onclick=async()=>{
  if(busy)return;
  if(page===4){home();return}
+ if(!pending && focusUndersized())return;
  if(page<3){if(page===2 && !design.A.length && !design.B.length){announce('請先加入一款素材。');return}movePage(page+1);return}
  pending=true;busy=true;save();render();
  try {
@@ -384,7 +398,10 @@ next.onclick=async()=>{
    if(!res.ok){
      const error=await res.json();
      if(error.code==='PRINTER_SETUP'){pending=false;busy=false;save();render();announce(error.error);return}
-     if(res.status===422)pending=false;
+     if(res.status===422){
+       pending=false;busy=false;
+       if(focusUndersized())return;
+     }
      throw Error(error.error);
    }
    const result=await res.json();if(!Number.isInteger(result.number))throw Error();
