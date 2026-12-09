@@ -1,7 +1,6 @@
 import {polygon,validItem,clampPosition,orientations,validateDesign} from './geometry.js';
 const $=id=>document.getElementById(id);
 const standby=$('standby'), board=$('board'), next=$('next'), back=$('back');
-const angleButtons=document.querySelectorAll('#angle-presets button');
 const stage=$('stage');
 const ns='http://www.w3.org/2000/svg';
 const numberText=n=>String(n).padStart(3,'0');
@@ -10,22 +9,34 @@ function wakeOrderService() {
  if(orderOrigin!==location.origin) fetch(new URL('/healthz',orderOrigin),{credentials:'omit'}).catch(()=>{});
 }
 const startLabel=standby.querySelector('span').innerHTML;
-const sessionKey='nike-ho26-bandana';
+const station=new URLSearchParams(location.search).get('station') ?? '01';
+const sessionKey='nike-ho26-bandana'+(station==='01'?'':'-'+station);
 let catalog,assets,design,page=0,selected=-1,key,pending=false,busy=false,orderNumber=0,worker,noticeTimer;
 let ticketStatus='not_requested';
 const fits=new Map(), pointers=new Map();
 let gesture, placementTimer;
+let latestCatalog;
+function useCatalog(c) {
+ catalog=c;assets=new Map(c.assets.map(a=>[a.id,a]));fits.clear();delete $('tiles').dataset.side;
+}
+async function readCatalog(url) {
+ const res=await fetch(url);if(!res.ok)throw Error('catalog unavailable');return res.json();
+}
 async function init() {
+ if(!['01','02'].includes(station)){standby.querySelector('span').textContent='機台網址無效，請洽工作人員';return}
  try {
-  const res=await fetch('catalog.json');if(!res.ok) throw Error();
-  catalog=await res.json();assets=new Map(catalog.assets.map(a=>[a.id,a]));
+  latestCatalog=await readCatalog('catalog.json?v=ho26-art-v2');
+  useCatalog(latestCatalog);
   reset();
-  try {
-    const d=JSON.parse(sessionStorage.getItem(sessionKey));
-    if(d?.design?.revision===catalog.revision && [1,2,3,4].includes(d.page) && (d.design.A.length+d.design.B.length===0 || validateDesign(d.design,catalog,assets))) {
-      ({page,design,key,pending,orderNumber,ticketStatus='not_requested'}=d);
-    }
-  } catch{}
+  let draft;
+  try {draft=JSON.parse(sessionStorage.getItem(sessionKey))}catch{}
+  if(draft && [1,2,3,4].includes(draft.page)) {
+    if(draft.design?.revision==='ho26-20pct-v1' && draft.design.revision!==latestCatalog.revision)useCatalog(await readCatalog('catalog-v1.json'));
+    if(draft.design?.revision===catalog.revision && Array.isArray(draft.design.A) && Array.isArray(draft.design.B) &&
+       (draft.design.A.length+draft.design.B.length===0 || validateDesign(draft.design,catalog,assets))){
+      ({page,design,key,pending,orderNumber,ticketStatus='not_requested'}=draft);
+    }else{useCatalog(latestCatalog);reset()}
+  }
   standby.querySelector('span').innerHTML=startLabel;
   render();
  } catch {
@@ -38,7 +49,7 @@ function reset() {
 function save() {
  try {sessionStorage.setItem(sessionKey,JSON.stringify({page,design,key,pending,orderNumber,ticketStatus}))} catch{}
 }
-function home(){reset();delete $('tiles').dataset.side;save();render()}
+function home(){useCatalog(latestCatalog);reset();delete $('tiles').dataset.side;save();render()}
 function announce(msg='') {
  clearTimeout(noticeTimer);$('notice').textContent=msg;
  if(msg) noticeTimer=setTimeout(()=>{$('notice').textContent=''},5500);
@@ -65,10 +76,6 @@ function itemNode(it,index,editor) {
  }
  return g;
 }
-function angleMenu(open) {
- $('angle-presets').hidden=!open;
- $('angles-toggle').setAttribute('aria-expanded',String(open));
-}
 function layoutSelection() {
  if($('selection').hidden || page<1 || page>2) return;
  const it=itemList()[selected];
@@ -87,18 +94,21 @@ function layoutSelection() {
    handle.style.left=Math.max(r,Math.min(stage.clientWidth-r,x+dx*c-dy*s))+'px';
    handle.style.top=Math.max(r,Math.min(stage.clientHeight-r,y+dx*s+dy*c))+'px';
  }
+ const readout=$('angle-readout');
+ readout.hidden=!['rotate','pinch'].includes(gesture?.mode);
+ if(!readout.hidden) {
+   const angle=(Math.round(it.angle*10)/10+360)%360;
+   readout.value=Number(angle.toFixed(1))+'°';
+   readout.dataset.snap=String(Math.abs(it.angle/45-Math.round(it.angle/45))<.0001);
+   readout.style.left=Math.max(33,Math.min(stage.clientWidth-33,x))+'px';
+   readout.style.top=Math.max(19,Math.min(stage.clientHeight-19,y-h/2-20))+'px';
+ }
 }
 function refreshSelection() {
  const it=itemList()[selected];
  $('item-actions').hidden=!it;
  $('selection').hidden=!it || busy;
- $('angles-toggle').disabled=$('remove').disabled=busy;
- if(!it || busy)angleMenu(false);
- const currentAngle=it ? (it.angle % 360 + 360) % 360 : null;
- for(const button of angleButtons) {
-   button.disabled=!it || busy;
-   button.setAttribute('aria-pressed',String(currentAngle===Number(button.dataset.angle)));
- }
+ $('remove').disabled=busy;
  layoutSelection();
 }
 function redraw() {
@@ -201,7 +211,7 @@ function render() {
  $('heading').textContent=['','左側設計區','右側設計區','預覽完整方巾','設計已送出'][page];
  document.querySelectorAll('.progress i').forEach((n,i)=>n.classList.toggle('on',i<page));
  $('map').hidden=!editing;$('map').className=side();$('editor').hidden=!editing;
- if(!editing){$('item-actions').hidden=true;$('selection').hidden=true;angleMenu(false)}
+ if(!editing){$('item-actions').hidden=true;$('selection').hidden=true}
  $('preview').hidden=page!==3;$('receipt').hidden=page!==4;
  back.hidden=page===4;back.disabled=busy||pending;back.textContent=page===1?'回首頁':'上一步';
  next.disabled=busy;next.textContent=page===4?'下一位開始':page===3?(busy?'送出中…':pending?'重試送單':'確認送出'):page===2?'預覽方巾':'下一步';
@@ -261,31 +271,13 @@ function change(proposed,continuous=false){
  refreshSelection();
  return true;
 }
-function movePage(n){pointers.clear();gesture=null;angleMenu(false);selected=-1;page=n;save();render()}
+function movePage(n){pointers.clear();gesture=null;selected=-1;page=n;save();render()}
 standby.onclick=()=>{if(!catalog){init();return}
  wakeOrderService();
  if(!document.fullscreenElement && document.documentElement.requestFullscreen) document.documentElement.requestFullscreen().catch(()=>{});
  movePage(1);
 };
-$('angles-toggle').onclick=()=>{if(!pointers.size)angleMenu($('angle-presets').hidden)};
-document.addEventListener('pointerdown',e=>{if(!e.target.closest('#item-actions'))angleMenu(false)});
-document.addEventListener('keydown',e=>{if(e.key==='Escape' && !$('angle-presets').hidden){angleMenu(false);$('angles-toggle').focus()}});
 $('remove').onclick=()=>{if(selected>=0 && !busy && !pointers.size){itemList().splice(selected,1);selected=-1;save();redraw()}};
-for(const button of angleButtons) {
- button.onclick=()=>{
-   const item=itemList()[selected];
-   if(!item || busy || pointers.size) return;
-   const degrees=Number(button.dataset.angle);
-   const angle=degrees>180 ? degrees-360 : degrees;
-   angleMenu(false);
-   if(change({...item,angle})) {
-     save();
-     announce();
-   } else {
-     announce('這個角度放不下，請移動或縮小素材再試。');
-   }
- };
-}
 function point(e) {
  const r=board.getBoundingClientRect();
  return {x:(e.clientX-r.left)*zone().w/r.width,y:(e.clientY-r.top)*zone().h/r.height};
@@ -313,8 +305,15 @@ function measure(){
  const [a,b]=[...pointers.values()];
  return b?{x:(a.x+b.x)/2,y:(a.y+b.y)/2,length:Math.hypot(b.x-a.x,b.y-a.y),angle:Math.atan2(b.y-a.y,b.x-a.x)}:{...a,length:0,angle:0};
 }
+function snapRotation(raw) {
+ const angle=wrapAngle(raw),nearest=Math.round(angle/45)*45;
+ if(gesture.snap!=null && Math.abs(wrapAngle(angle-gesture.snap))<=7)return gesture.snap;
+ gesture.snap=Math.abs(angle-nearest)<=4?wrapAngle(nearest):null;
+ return gesture.snap ?? angle;
+}
 function begin(mode){
- gesture={mode,base:{...itemList()[selected]},start:measure(),neighbors:others(selected)};
+ gesture={mode,base:{...itemList()[selected]},start:measure(),neighbors:others(selected),snap:null};
+ layoutSelection();
 }
 stage.onpointerdown=e=>{
  if(busy || pointers.size>=2 || e.button!==0)return;
@@ -344,19 +343,21 @@ stage.onpointermove=e=>{
      change({...base,scale:Math.max(catalog.minimumScale,base.scale*ratio)},true);
    } else {
      const delta=Math.atan2(dy,dx)-Math.atan2(sy,sx);
-     change({...base,angle:wrapAngle(base.angle+delta*180/Math.PI)},true);
+     change({...base,angle:snapRotation(base.angle+delta*180/Math.PI)},true);
    }
    return;
  }
- const ratio=start.length>0?now.length/start.length:1,a=now.angle-start.angle;
+ const ratio=start.length>0?now.length/start.length:1;
+ const angle=mode==='pinch'?snapRotation(base.angle+(now.angle-start.angle)*180/Math.PI):base.angle;
+ const a=(angle-base.angle)*Math.PI/180;
  const scale=Math.max(catalog.minimumScale,base.scale*ratio),s=scale/base.scale,dx=base.x-start.x,dy=base.y-start.y;
  change({...base,x:now.x+s*(Math.cos(a)*dx-Math.sin(a)*dy),y:now.y+s*(Math.sin(a)*dx+Math.cos(a)*dy),
-   scale,angle:wrapAngle(base.angle+a*180/Math.PI)},true);
+   scale,angle},true);
 };
 function end(e){
  if(!pointers.delete(e.pointerId))return;
  save();
- if(pointers.size && selected>=0)begin('move');else gesture=null;
+ if(pointers.size && selected>=0)begin('move');else {gesture=null;layoutSelection()}
 }
 stage.onpointerup=end;stage.onpointercancel=end;stage.onlostpointercapture=end;
 for(const handle of document.querySelectorAll('[data-handle]')) {
@@ -379,8 +380,13 @@ next.onclick=async()=>{
  if(page<3){if(page===2 && !design.A.length && !design.B.length){announce('請先加入一款素材。');return}movePage(page+1);return}
  pending=true;busy=true;save();render();
  try {
-   const res=await fetch(new URL('/api/orders',orderOrigin),{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({key,design}),signal:AbortSignal.timeout(35000)});
-   if(!res.ok){if(res.status===422)pending=false;throw Error((await res.json()).error)}
+   const res=await fetch(new URL('/api/orders',orderOrigin),{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({key,design,station}),signal:AbortSignal.timeout(35000)});
+   if(!res.ok){
+     const error=await res.json();
+     if(error.code==='PRINTER_SETUP'){pending=false;busy=false;save();render();announce(error.error);return}
+     if(res.status===422)pending=false;
+     throw Error(error.error);
+   }
    const result=await res.json();if(!Number.isInteger(result.number))throw Error();
    orderNumber=result.number;ticketStatus=result.ticketStatus || 'not_requested';pending=false;busy=false;movePage(4);
  } catch {

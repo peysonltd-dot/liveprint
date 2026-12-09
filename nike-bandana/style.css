@@ -30,15 +30,12 @@
 .titlebar{position:relative;gap:10px}
 #item-actions{display:flex;align-items:center;gap:6px;margin-left:auto}
 #item-actions>button{padding:0 clamp(10px,1.4vw,20px);font-size:clamp(14px,1.6vw,21px)}
-#angles-toggle[aria-expanded="true"]{background:var(--ink);color:white}
-#angle-presets{
-  position:absolute;right:0;top:calc(100% + 4px);z-index:3;
-  display:grid;grid-template-columns:repeat(4,1fr);gap:5px;
-  width:min(280px,100%);padding:8px;border:1px solid var(--line);
-  border-radius:12px;background:white;box-shadow:0 4px 18px #10150f26;
+#angle-readout{
+  position:absolute;transform:translate(-50%,-50%);pointer-events:none;
+  border-radius:8px;background:var(--ink);color:white;padding:4px 9px;
+  font-weight:700;font-variant-numeric:tabular-nums;
 }
-#angle-presets button{padding:0 3px;border-radius:7px;font-size:16px;font-variant-numeric:tabular-nums}
-#angle-presets button[aria-pressed="true"]{background:var(--lime);border-color:var(--ink)}
+#angle-readout[data-snap="true"]{background:var(--lime);color:var(--ink)}
 @media(min-width:800px){#tiles{grid-template-columns:repeat(6,minmax(0,1fr))}}
 @media(min-width:1500px){#tiles{grid-template-columns:repeat(8,minmax(0,1fr))}}
 @media(max-width:540px){
