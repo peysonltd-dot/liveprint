@@ -416,6 +416,10 @@ next.onclick=async()=>{
    const res=await fetch(new URL('/api/orders',orderOrigin),{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({key,design,station}),signal:AbortSignal.timeout(35000)});
    if(!res.ok){
      const error=await res.json();
+     if(error.code==='ORDER_RESET'){
+       key=crypto.randomUUID();pending=false;busy=false;save();render();
+       announce('這筆訂單已重置。若要重新取號，請再按一次確認送出。');return;
+     }
      if(error.code==='PRINTER_SETUP'){pending=false;busy=false;save();render();announce(error.error);return}
      if(res.status===422){
        pending=false;busy=false;
