@@ -12,6 +12,7 @@ function wakeOrderService() {
 const startLabel=standby.querySelector('span').innerHTML;
 const sessionKey='nike-ho26-bandana';
 let catalog,assets,design,page=0,selected=-1,key,pending=false,busy=false,orderNumber=0,worker,noticeTimer;
+let ticketStatus='not_requested';
 const fits=new Map(), pointers=new Map();
 let gesture, placementTimer;
 async function init() {
@@ -22,7 +23,7 @@ async function init() {
   try {
     const d=JSON.parse(sessionStorage.getItem(sessionKey));
     if(d?.design?.revision===catalog.revision && [1,2,3,4].includes(d.page) && (d.design.A.length+d.design.B.length===0 || validateDesign(d.design,catalog,assets))) {
-      ({page,design,key,pending,orderNumber}=d);
+      ({page,design,key,pending,orderNumber,ticketStatus='not_requested'}=d);
     }
   } catch{}
   standby.querySelector('span').innerHTML=startLabel;
@@ -32,10 +33,10 @@ async function init() {
  }
 }
 function reset() {
- design={revision:catalog.revision,A:[],B:[]};key=crypto.randomUUID();page=0;pending=false;busy=false;selected=-1;orderNumber=0;
+ design={revision:catalog.revision,A:[],B:[]};key=crypto.randomUUID();page=0;pending=false;busy=false;selected=-1;orderNumber=0;ticketStatus='not_requested';
 }
 function save() {
- try {sessionStorage.setItem(sessionKey,JSON.stringify({page,design,key,pending,orderNumber}))} catch{}
+ try {sessionStorage.setItem(sessionKey,JSON.stringify({page,design,key,pending,orderNumber,ticketStatus}))} catch{}
 }
 function home(){reset();delete $('tiles').dataset.side;save();render()}
 function announce(msg='') {
@@ -209,7 +210,11 @@ function render() {
   board.style.setProperty('--ratio',z.w/z.h);board.style.setProperty('--guide',page===1?'var(--yellow)':'var(--orange)');
   palette();redraw();
  } else if(page===3) {showPreview();if(pending && !busy) announce('請重試送單以取得原號碼。')}
- else $('number').textContent=numberText(orderNumber);
+ else {
+   $('number').textContent=numberText(orderNumber);
+   if(ticketStatus==='accepted')$('notice').textContent='領取時請出示號碼牌。';
+   else if(ticketStatus!=='not_requested')$('notice').textContent='請記下取件號碼，並請工作人員確認出票。';
+ }
 }
 function add(asset){
  if(busy || pointers.size)return;
@@ -377,7 +382,7 @@ next.onclick=async()=>{
    const res=await fetch(new URL('/api/orders',orderOrigin),{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({key,design}),signal:AbortSignal.timeout(35000)});
    if(!res.ok){if(res.status===422)pending=false;throw Error((await res.json()).error)}
    const result=await res.json();if(!Number.isInteger(result.number))throw Error();
-   orderNumber=result.number;pending=false;busy=false;movePage(4);
+   orderNumber=result.number;ticketStatus=result.ticketStatus || 'not_requested';pending=false;busy=false;movePage(4);
  } catch {
    busy=false;save();render();announce(pending?'連線未確認，請重試送單，系統會保留同一號碼。':'請返回檢查素材後再送出。');
  }
