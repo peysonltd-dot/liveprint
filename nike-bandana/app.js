@@ -5,10 +5,16 @@ const stage=$('stage');
 const ns='http://www.w3.org/2000/svg';
 const numberText=n=>String(n).padStart(3,'0');
 const orderOrigin=document.querySelector('meta[name="order-origin"]')?.content || location.origin;
+let lastWake=-Infinity;
 function wakeOrderService() {
- if(orderOrigin!==location.origin) fetch(new URL('/healthz',orderOrigin),{credentials:'omit'}).catch(()=>{});
+ if(orderOrigin===location.origin || performance.now()-lastWake<240000)return;
+ lastWake=performance.now();
+ fetch(new URL('/healthz',orderOrigin),{credentials:'omit'}).catch(()=>{lastWake=-Infinity});
 }
-const startLabel=standby.querySelector('span').innerHTML;
+function standbyStatus(message='') {
+ const label=$('standby-status');
+ label.textContent=message;label.hidden=!message;
+}
 const station=new URLSearchParams(location.search).get('station') ?? '01';
 const sessionKey='nike-ho26-bandana'+(station==='01'?'':'-'+station);
 let catalog,assets,design,page=0,selected=-1,key,pending=false,busy=false,orderNumber=0,worker,noticeTimer;
@@ -23,7 +29,7 @@ async function readCatalog(url) {
  const res=await fetch(url);if(!res.ok)throw Error('catalog unavailable');return res.json();
 }
 async function init() {
- if(!['01','02'].includes(station)){standby.querySelector('span').textContent='機台網址無效，請洽工作人員';return}
+ if(!['01','02'].includes(station)){standbyStatus('機台網址無效，請洽工作人員');return}
  try {
   latestCatalog=await readCatalog('catalog.json?v=ho26-art-v4');
   useCatalog(latestCatalog);
@@ -40,11 +46,11 @@ async function init() {
       ({page,design,key,pending,orderNumber,ticketStatus='not_requested'}=draft);
     }else{useCatalog(latestCatalog);reset()}
   }
-  standby.querySelector('span').innerHTML=startLabel;
+  standbyStatus();
   render();
   if(page>0 && page<4 && !pending)focusUndersized();
  } catch {
-  catalog=null;standby.querySelector('span').textContent='載入失敗，點此重試';
+  catalog=null;standbyStatus('載入失敗，點此重試');
  }
 }
 function reset() {
@@ -73,7 +79,7 @@ function transform(it) {
 function itemNode(it,index,editor) {
  const a=assets.get(it.id);
  const g=element('g',{transform:transform(it)});
- g.append(element('image',{href:'art/'+it.id+'.svg',x:-a.w/2,y:-a.h/2,width:a.w,height:a.h,'pointer-events':'none'}));
+ g.append(element('image',{href:'thumbs/'+it.id+'.webp',x:-a.w/2,y:-a.h/2,width:a.w,height:a.h,'pointer-events':'none'}));
  if(editor) {
    const hit=element('polygon',{points:a.hull.map(v=>v.join(',')).join(' '),fill:'transparent','data-index':index});
    g.append(hit);
@@ -124,7 +130,7 @@ const sizeObserver=new ResizeObserver(layoutSelection);
 sizeObserver.observe(stage);
 sizeObserver.observe(board);
 function showPreview() {
- const nodes=[element('image',{href:'art/frame.svg',width:500,height:500})];
+ const nodes=[element('image',{href:'thumbs/frame.webp',width:500,height:500})];
  for(const id of ['A','B']) {
    const z=catalog.zones[id], g=element('g',{transform:'translate('+z.x+' '+z.y+')'});
    g.append(...design[id].map((it,i)=>itemNode(it,i,false)));nodes.push(g);
@@ -139,19 +145,26 @@ function choices(asset) {
 function palette() {
  const tiles=$('tiles');
  if(tiles.dataset.side!==side()) {
+   galleryObserver.disconnect();
    tiles.replaceChildren();
    for(const asset of catalog.assets) {
      if(!choices(asset).length)continue;
      const b=document.createElement('button'),img=document.createElement('img');
      b.className='tile';b.setAttribute('aria-label','加入 '+asset.name);b.title=asset.name;
-     img.src='art/'+asset.id+'.svg';img.alt=asset.name;img.draggable=false;
-     b.append(img);b.onclick=()=>add(asset);tiles.append(b);
+     img.dataset.src='thumbs/'+asset.id+'.webp';img.alt=asset.name;img.draggable=false;img.decoding='async';
+     b.append(img);b.onclick=()=>add(asset);tiles.append(b);galleryObserver.observe(img);
    }
    tiles.dataset.side=side();tiles.scrollTop=0;
  }
  for(const button of tiles.children)button.disabled=busy;
 }
 const gallery=$('tiles');
+const galleryObserver=new IntersectionObserver(entries=>{
+ for(const entry of entries) {
+   if(!entry.isIntersecting)continue;
+   const img=entry.target;img.src=img.dataset.src;galleryObserver.unobserve(img);
+ }
+},{root:gallery,rootMargin:'0px 0px 64px'});
 let galleryDrag,skipTileClick=false;
 gallery.onpointerdown=e=>{
  if(!e.isPrimary || e.button!==0)return;
@@ -287,10 +300,14 @@ function focusUndersized() {
  }
  return false;
 }
-standby.onclick=()=>{if(!catalog){init();return}
- wakeOrderService();
+standby.onclick=async()=>{
  if(!document.fullscreenElement && document.documentElement.requestFullscreen) document.documentElement.requestFullscreen().catch(()=>{});
- movePage(1);
+ if(!catalog){
+   initializing ??= init().finally(()=>{initializing=null});
+   await initializing;
+ }
+ if(!catalog || page!==0)return;
+ wakeOrderService();movePage(1);
 };
 $('remove').onclick=()=>{if(selected>=0 && !busy && !pointers.size){itemList().splice(selected,1);selected=-1;save();redraw()}};
 function point(e) {
@@ -412,4 +429,4 @@ next.onclick=async()=>{
    busy=false;save();render();announce(pending?'連線未確認，請重試送單，系統會保留同一號碼。':'請返回檢查素材後再送出。');
  }
 };
-init();
+let initializing=init().finally(()=>{initializing=null});
