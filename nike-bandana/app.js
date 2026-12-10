@@ -31,14 +31,14 @@ async function readCatalog(url) {
 async function init() {
  if(!['01','02'].includes(station)){standbyStatus('機台網址無效，請洽工作人員');return}
  try {
-  latestCatalog=await readCatalog('catalog.json?v=ho26-art-v4');
+  latestCatalog=await readCatalog('catalog.json?v=ho26-art-v5');
   useCatalog(latestCatalog);
   reset();
   let draft;
   try {draft=JSON.parse(sessionStorage.getItem(sessionKey))}catch{}
   if(draft && [1,2,3,4].includes(draft.page)) {
     const revision=draft.design?.revision;
-    const archived=new Map([['ho26-20pct-v1','catalog-v1.json'],['ho26-art-v2','catalog-v2.json'],['ho26-art-v3','catalog-v3.json']]);
+    const archived=new Map([['ho26-20pct-v1','catalog-v1.json'],['ho26-art-v2','catalog-v2.json'],['ho26-art-v3','catalog-v3.json'],['ho26-art-v4','catalog-v4.json']]);
     if(archived.has(revision))useCatalog(await readCatalog(archived.get(revision)));
     if(draft.design?.revision===catalog.revision && Array.isArray(draft.design.A) && Array.isArray(draft.design.B) &&
        (draft.design.A.length+draft.design.B.length===0 || validateDesign(draft.design,catalog,assets) ||
